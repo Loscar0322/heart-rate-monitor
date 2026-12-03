@@ -3,7 +3,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>心率監測</title>
 <style>
- body{margin:0;font-family:system-ui,sans-serif;background:#111;color:#eee}
+ body{margin:0;padding-bottom:140px;font-family:system-ui,sans-serif;background:#111;color:#eee}
  header{display:flex;align-items:center;gap:16px;padding:12px 16px;flex-wrap:wrap}
  #bpm{font-size:64px;font-weight:700;min-width:190px}
  #bpm small{font-size:22px;font-weight:400;color:#aaa}
@@ -19,6 +19,29 @@
  #ai_q{width:calc(100% - 20px);margin:6px 0;padding:6px;border-radius:6px;border:1px solid #444;background:#222;color:#eee}
  #ai_out{white-space:pre-wrap;font-size:14px;line-height:1.55;padding:6px 4px;color:#ddd}
  #ai_meta{font-size:12px;color:#888}
+ /* ---- 桌寵「噗噗」：原創小角色，跟著心率跳動 ---- */
+ #pet{position:fixed;right:16px;bottom:16px;width:120px;z-index:50;touch-action:none;user-select:none;cursor:grab}
+ #pet.drag{cursor:grabbing}
+ #pet svg{width:120px;height:120px;display:block;overflow:visible}
+ #pet_body{transform-origin:60px 100px;animation:beat var(--beat,1s) ease-out infinite}
+ #pet.sleep #pet_body{animation:breathe 4s ease-in-out infinite}
+ #pet.nervous #pet_body{animation:beat var(--beat,.5s) ease-out infinite,shake .25s linear infinite}
+ @keyframes beat{0%{transform:scale(1,1)}12%{transform:scale(1.12,.92)}24%{transform:scale(.96,1.05)}40%,100%{transform:scale(1,1)}}
+ @keyframes breathe{0%,100%{transform:scale(1,1)}50%{transform:scale(1.04,.97)}}
+ @keyframes shake{0%,100%{translate:0 0}25%{translate:-1.5px 0}75%{translate:1.5px 0}}
+ #pet_say{position:absolute;right:8px;bottom:118px;max-width:210px;background:#fff;color:#222;font-size:13px;line-height:1.4;
+   padding:6px 10px;border-radius:12px;box-shadow:0 2px 8px #0006;opacity:0;transition:opacity .3s;pointer-events:none;white-space:pre-line}
+ #pet_say.show{opacity:1}
+ #pet_say:after{content:'';position:absolute;right:40px;bottom:-7px;border:7px solid transparent;border-top-color:#fff;border-bottom:0}
+ #pet_x{position:absolute;right:-4px;top:-2px;width:20px;height:20px;border-radius:50%;border:0;background:#333;color:#bbb;font-size:12px;
+   line-height:20px;padding:0;cursor:pointer;display:none}
+ #pet:hover #pet_x{display:block}
+ #pet_call{position:fixed;right:16px;bottom:16px;z-index:49;display:none;background:#333;color:#eee;border:0;border-radius:18px;padding:6px 12px;font-size:13px}
+ .pet_sweat,.pet_zzz,.pet_q{display:none}
+ #pet.nervous .pet_sweat,#pet.sleep .pet_zzz,#pet.confused .pet_q{display:inline}
+ #pet.sleep .pet_eye_open,#pet.nervous .pet_eye_open{display:none}
+ .pet_eye_shut,.pet_eye_wide{display:none}
+ #pet.sleep .pet_eye_shut{display:inline} #pet.nervous .pet_eye_wide{display:inline}
 </style></head><body>
 <header><div id="bpm">-- <small>BPM</small></div><div id="lamp"></div>
 <div id="status">連線中...</div><div id="detail"></div></header>
@@ -30,6 +53,31 @@
 <input id="ai_q" placeholder="（可留空）想問 AI 的問題，例如：為什麼波峰法和 FFT 不一樣？">
 <button id="ai_btn" onclick="askAI()">請 Gemini 分析目前數據</button>
 <div id="ai_meta"></div><div id="ai_out"></div></div>
+<div id="pet" title="噗噗：點我會說話，可以拖曳">
+ <div id="pet_say"></div><button id="pet_x" title="收起桌寵">×</button>
+ <svg viewBox="0 0 120 120" aria-label="桌寵噗噗">
+  <ellipse cx="60" cy="112" rx="30" ry="5" fill="#000" opacity=".35"/>
+  <g id="pet_body">
+   <path id="pet_ant" d="M60 30 L60 18 L54 12 L60 6 L66 10" fill="none" stroke="#ff8fa3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+   <circle cx="66" cy="10" r="4" fill="#ffd166"/>
+   <path id="pet_skin" d="M60 104 C26 104 14 82 14 64 C14 42 34 28 60 28 C86 28 106 42 106 64 C106 82 94 104 60 104Z" fill="#ff5d73"/>
+   <ellipse cx="44" cy="44" rx="12" ry="7" fill="#fff" opacity=".35" transform="rotate(-25 44 44)"/>
+   <path d="M30 80 L40 80 L45 70 L51 90 L56 76 L90 76" fill="none" stroke="#fff" stroke-width="2.4" stroke-linejoin="round" opacity=".55"/>
+   <g class="pet_eye_open" fill="#222"><circle cx="46" cy="60" r="5"/><circle cx="74" cy="60" r="5"/>
+     <circle cx="47.5" cy="58.5" r="1.6" fill="#fff"/><circle cx="75.5" cy="58.5" r="1.6" fill="#fff"/></g>
+   <g class="pet_eye_shut" stroke="#222" stroke-width="3" stroke-linecap="round" fill="none"><path d="M40 61 Q46 65 52 61"/><path d="M68 61 Q74 65 80 61"/></g>
+   <g class="pet_eye_wide" fill="#fff" stroke="#222" stroke-width="2"><circle cx="46" cy="59" r="7"/><circle cx="74" cy="59" r="7"/>
+     <circle cx="46" cy="59" r="2.5" fill="#222"/><circle cx="74" cy="59" r="2.5" fill="#222"/></g>
+   <ellipse cx="36" cy="70" rx="6" ry="3.5" fill="#ff9aa8"/><ellipse cx="84" cy="70" rx="6" ry="3.5" fill="#ff9aa8"/>
+   <path id="pet_mouth" d="M53 70 Q60 77 67 70" fill="none" stroke="#222" stroke-width="3" stroke-linecap="round"/>
+   <path d="M40 103 L38 110 M80 103 L82 110" stroke="#c9364d" stroke-width="5" stroke-linecap="round"/>
+   <path class="pet_sweat" d="M96 40 C92 48 92 52 96 53 C100 52 100 48 96 40Z" fill="#7cc7ff"/>
+   <text class="pet_zzz" x="88" y="34" fill="#9ad" font-size="16" font-weight="700">z<tspan font-size="12" dy="-8">z</tspan></text>
+   <text class="pet_q" x="90" y="38" fill="#ffd166" font-size="22" font-weight="700">?</text>
+  </g>
+ </svg>
+</div>
+<button id="pet_call">叫出噗噗</button>
 <script>
 function plot(id, xs, ys, opt){
   const c=document.getElementById(id), d=window.devicePixelRatio||1;
@@ -61,13 +109,70 @@ async function askAI(){
       body:JSON.stringify({question:document.getElementById('ai_q').value})});
     const j=await r.json();
     if(j.error){meta.textContent='AI 無法分析：'+j.error; }
-    else{out.textContent=j.text; meta.textContent=new Date().toLocaleTimeString()+' ／ 模型 '+j.model+(j.cached?'（剛剛的結果）':'');}
+    else{out.textContent=j.text; pet.talk('Gemini 分析好了，往下看看！'); meta.textContent=new Date().toLocaleTimeString()+' ／ 模型 '+j.model+(j.cached?'（剛剛的結果）':'');}
   }catch(err){meta.textContent='連線失敗：'+err;}
   b.disabled=false;
 }
+// ---------------------------------------------------------------- 桌寵「噗噗」
+// 跳動速度 = 目前心率（每拍 60/BPM 秒）；心率 > 100 緊張發抖、< 55 想睡、信號不好時疑惑、電腦離線就睡覺。
+const pet=(()=>{
+  const el=document.getElementById('pet'), say=document.getElementById('pet_say'), mouth=document.getElementById('pet_mouth');
+  const skin=document.getElementById('pet_skin'), call=document.getElementById('pet_call');
+  let mood='', last=null, sayTimer=null, lastTalk=0;
+  const store=(k,v)=>{try{ if(v===undefined) return localStorage.getItem(k); localStorage.setItem(k,v);}catch(e){return null;}};
+  const MOUTH={happy:'M53 70 Q60 77 67 70', nervous:'M52 73 Q56 69 60 73 Q64 77 68 73', sleep:'M56 72 Q60 74 64 72',
+               confused:'M54 73 L66 71', excited:'M52 69 Q60 82 68 69 Z'};
+  const COLOR={happy:'#ff5d73', nervous:'#ff3d3d', sleep:'#d9677a', confused:'#e8748a', excited:'#ff4f6d'};
+  function talk(t,ms){ say.textContent=t; say.classList.add('show'); clearTimeout(sayTimer);
+    sayTimer=setTimeout(()=>say.classList.remove('show'), ms||3500); lastTalk=Date.now(); }
+  function setMood(m){
+    if(m===mood) return; mood=m;
+    el.classList.remove('nervous','sleep','confused'); if(m!=='happy'&&m!=='excited') el.classList.add(m);
+    mouth.setAttribute('d',MOUTH[m]); mouth.setAttribute('fill', m==='excited'?'#222':'none'); skin.setAttribute('fill',COLOR[m]);
+    const lines={nervous:'心跳好快！深呼吸～', sleep:'呼…好安靜…', confused:'咦？訊號怪怪的，手指放好喔', happy:'訊號良好，我跟著你一起跳！'};
+    if(lines[m]) talk(lines[m]);
+  }
+  function update(d){
+    last=d;
+    if(d.error || (d.age!==undefined && d.age>5)){ setMood('sleep'); el.style.setProperty('--beat','4s'); return; }
+    if(!d.ready){ setMood('confused'); return; }
+    const bpm=d.bpm;
+    if(bpm) el.style.setProperty('--beat',(60/bpm).toFixed(3)+'s');
+    if(!d.ok || !bpm) setMood('confused');
+    else if(bpm>100) setMood('nervous');
+    else if(bpm<55) setMood('sleep');
+    else setMood('happy');
+    if(Date.now()-lastTalk>45000 && d.ok && bpm) talk('現在 '+bpm+' BPM'+(d.hp!==undefined?'\n濾波 '+d.hp.toFixed(2)+'–'+d.lp.toFixed(2)+' Hz':''));
+  }
+  // 點一下：說目前狀態或小知識
+  const TIPS=['波峰法看時間、FFT 看頻率，兩個一致才可信','高通調太高，基頻被濾掉，心率會變兩倍喔','低通調太低，波形會不見','120 Hz 燈光在 100 Hz 取樣會混疊到 20 Hz','下面可以請 Gemini 幫你分析！'];
+  let dragged=false;
+  el.addEventListener('click',e=>{
+    if(dragged||e.target.id==='pet_x') return;
+    const prev=mood; setMood('excited'); setTimeout(()=>{mood=''; if(last) update(last); else setMood(prev||'happy');},1200);
+    talk(last&&last.bpm?('你的心率 '+last.bpm+' BPM！\n'+TIPS[Math.floor(Math.random()*TIPS.length)]):TIPS[Math.floor(Math.random()*TIPS.length)],4500);
+  });
+  // 拖曳（滑鼠與手機觸控都可以），位置記在瀏覽器
+  let sx,sy,ox,oy;
+  el.addEventListener('pointerdown',e=>{ if(e.target.id==='pet_x') return; dragged=false; el.setPointerCapture(e.pointerId);
+    const r=el.getBoundingClientRect(); sx=e.clientX; sy=e.clientY; ox=r.left; oy=r.top; el.classList.add('drag'); });
+  el.addEventListener('pointermove',e=>{ if(!el.classList.contains('drag')) return;
+    const dx=e.clientX-sx, dy=e.clientY-sy; if(Math.abs(dx)+Math.abs(dy)>4) dragged=true;
+    if(!dragged) return; place(ox+dx, oy+dy); });
+  el.addEventListener('pointerup',()=>{ el.classList.remove('drag');
+    if(dragged){ const r=el.getBoundingClientRect(); store('pet_pos',JSON.stringify([r.left,r.top])); } });
+  function place(x,y){ x=Math.max(0,Math.min(window.innerWidth-120,x)); y=Math.max(0,Math.min(window.innerHeight-120,y));
+    el.style.left=x+'px'; el.style.top=y+'px'; el.style.right='auto'; el.style.bottom='auto'; }
+  try{ const p=JSON.parse(store('pet_pos')||'null'); if(p) place(p[0],p[1]); }catch(e){}
+  function show(v){ el.style.display=v?'block':'none'; call.style.display=v?'none':'block'; store('pet_hidden',v?'0':'1'); }
+  document.getElementById('pet_x').onclick=()=>show(false); call.onclick=()=>{show(true); talk('我回來了！');};
+  if(store('pet_hidden')==='1') show(false); else setTimeout(()=>talk('嗨！我是噗噗，我會跟著你的心跳跳動'),800);
+  return {update, talk};
+})();
 const es=new EventSource('stream');
 es.onmessage=e=>{
   const d=JSON.parse(e.data), st=document.getElementById('status');
+  pet.update(d);
   if(d.hp!==undefined) document.getElementById('band').innerHTML=
     '高通 <b>'+d.hp.toFixed(2)+' Hz</b>（'+Math.round(d.hp*60)+' BPM）／ 低通 <b>'+d.lp.toFixed(2)+' Hz</b>（'+Math.round(d.lp*60)+' BPM）'+
     (d.joy?' ／ 搖桿已連線':' ／ 未偵測到搖桿（電腦上可用滑桿或方向鍵）');
