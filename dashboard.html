@@ -19,7 +19,7 @@
  #ai_q{width:calc(100% - 20px);margin:6px 0;padding:6px;border-radius:6px;border:1px solid #444;background:#222;color:#eee}
  #ai_out{white-space:pre-wrap;font-size:14px;line-height:1.55;padding:6px 4px;color:#ddd}
  #ai_meta{font-size:12px;color:#888}
- /* ---- 桌寵「噗噗」：原創小角色，跟著心率跳動 ---- */
+ /* ---- 桌寵：Gemini 擬人小助手（四角星），跟著心率跳動，點它就問 Gemini ---- */
  #pet{position:fixed;right:16px;bottom:16px;width:120px;z-index:50;touch-action:none;user-select:none;cursor:grab}
  #pet.drag{cursor:grabbing}
  #pet svg{width:120px;height:120px;display:block;overflow:visible}
@@ -29,7 +29,11 @@
  @keyframes beat{0%{transform:scale(1,1)}12%{transform:scale(1.12,.92)}24%{transform:scale(.96,1.05)}40%,100%{transform:scale(1,1)}}
  @keyframes breathe{0%,100%{transform:scale(1,1)}50%{transform:scale(1.04,.97)}}
  @keyframes shake{0%,100%{translate:0 0}25%{translate:-1.5px 0}75%{translate:1.5px 0}}
- #pet_say{position:absolute;right:8px;bottom:118px;max-width:210px;background:#fff;color:#222;font-size:13px;line-height:1.4;
+ .pet_spark{animation:twinkle 1.6s ease-in-out infinite;transform-box:fill-box;transform-origin:center}
+ @keyframes twinkle{0%,100%{opacity:.3;transform:scale(.7)}50%{opacity:1;transform:scale(1.1)}}
+ #pet.sleep .pet_spark{display:none}
+ #pet.thinking .pet_spark{animation-duration:.5s}
+ #pet_say{position:absolute;right:8px;bottom:118px;width:max-content;max-width:min(260px,80vw);background:#fff;color:#222;font-size:13px;line-height:1.4;
    padding:6px 10px;border-radius:12px;box-shadow:0 2px 8px #0006;opacity:0;transition:opacity .3s;pointer-events:none;white-space:pre-line}
  #pet_say.show{opacity:1}
  #pet_say:after{content:'';position:absolute;right:40px;bottom:-7px;border:7px solid transparent;border-top-color:#fff;border-bottom:0}
@@ -49,35 +53,43 @@
 <div class="card"><h3>濾波後波形與心跳</h3><canvas id="c_filt"></canvas></div>
 <div class="card"><h3>每拍心率（最近 60 秒）</h3><canvas id="c_trend"></canvas></div>
 <div class="card"><h3>濾波器截止頻率（Arduino 搖桿：X 軸調高通、Y 軸調低通）</h3><div id="band">--</div></div>
-<div class="card"><h3>Gemini AI 分析</h3>
+<div class="card"><h3>Gemini AI 分析（也可以直接點右下角的小助手）</h3>
 <input id="ai_q" placeholder="（可留空）想問 AI 的問題，例如：為什麼波峰法和 FFT 不一樣？">
 <button id="ai_btn" onclick="askAI()">請 Gemini 分析目前數據</button>
 <div id="ai_meta"></div><div id="ai_out"></div></div>
-<div id="pet" title="噗噗：點我會說話，可以拖曳">
+<div id="pet" title="Gemini 小助手：點我會幫你分析心率，可以拖曳">
  <div id="pet_say"></div><button id="pet_x" title="收起桌寵">×</button>
- <svg viewBox="0 0 120 120" aria-label="桌寵噗噗">
-  <ellipse cx="60" cy="112" rx="30" ry="5" fill="#000" opacity=".35"/>
+ <svg viewBox="0 0 120 120" aria-label="Gemini 擬人小助手">
+  <defs>
+   <linearGradient id="g_happy" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4f8cff"/><stop offset=".55" stop-color="#8f6bff"/><stop offset="1" stop-color="#d97cff"/></linearGradient>
+   <linearGradient id="g_excited" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5fb0ff"/><stop offset=".5" stop-color="#a77dff"/><stop offset="1" stop-color="#ff8de0"/></linearGradient>
+   <linearGradient id="g_nervous" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff6b8b"/><stop offset="1" stop-color="#ff9f43"/></linearGradient>
+   <linearGradient id="g_sleep" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5a6aa0"/><stop offset="1" stop-color="#7d6fa8"/></linearGradient>
+   <linearGradient id="g_confused" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3fb6c9"/><stop offset="1" stop-color="#8f6bff"/></linearGradient>
+  </defs>
+  <ellipse cx="60" cy="114" rx="24" ry="4" fill="#000" opacity=".35"/>
   <g id="pet_body">
-   <path id="pet_ant" d="M60 30 L60 18 L54 12 L60 6 L66 10" fill="none" stroke="#ff8fa3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-   <circle cx="66" cy="10" r="4" fill="#ffd166"/>
-   <path id="pet_skin" d="M60 104 C26 104 14 82 14 64 C14 42 34 28 60 28 C86 28 106 42 106 64 C106 82 94 104 60 104Z" fill="#ff5d73"/>
-   <ellipse cx="44" cy="44" rx="12" ry="7" fill="#fff" opacity=".35" transform="rotate(-25 44 44)"/>
-   <path d="M30 80 L40 80 L45 70 L51 90 L56 76 L90 76" fill="none" stroke="#fff" stroke-width="2.4" stroke-linejoin="round" opacity=".55"/>
-   <g class="pet_eye_open" fill="#222"><circle cx="46" cy="60" r="5"/><circle cx="74" cy="60" r="5"/>
-     <circle cx="47.5" cy="58.5" r="1.6" fill="#fff"/><circle cx="75.5" cy="58.5" r="1.6" fill="#fff"/></g>
-   <g class="pet_eye_shut" stroke="#222" stroke-width="3" stroke-linecap="round" fill="none"><path d="M40 61 Q46 65 52 61"/><path d="M68 61 Q74 65 80 61"/></g>
-   <g class="pet_eye_wide" fill="#fff" stroke="#222" stroke-width="2"><circle cx="46" cy="59" r="7"/><circle cx="74" cy="59" r="7"/>
-     <circle cx="46" cy="59" r="2.5" fill="#222"/><circle cx="74" cy="59" r="2.5" fill="#222"/></g>
-   <ellipse cx="36" cy="70" rx="6" ry="3.5" fill="#ff9aa8"/><ellipse cx="84" cy="70" rx="6" ry="3.5" fill="#ff9aa8"/>
-   <path id="pet_mouth" d="M53 70 Q60 77 67 70" fill="none" stroke="#222" stroke-width="3" stroke-linecap="round"/>
-   <path d="M40 103 L38 110 M80 103 L82 110" stroke="#c9364d" stroke-width="5" stroke-linecap="round"/>
-   <path class="pet_sweat" d="M96 40 C92 48 92 52 96 53 C100 52 100 48 96 40Z" fill="#7cc7ff"/>
-   <text class="pet_zzz" x="88" y="34" fill="#9ad" font-size="16" font-weight="700">z<tspan font-size="12" dy="-8">z</tspan></text>
-   <text class="pet_q" x="90" y="38" fill="#ffd166" font-size="22" font-weight="700">?</text>
+   <!-- 四角星形身體（AI 閃光造型），兩隻小手、肚子上一條心電圖 -->
+   <path d="M22 66 Q12 70 10 62 M98 66 Q108 70 110 62" fill="none" stroke="#8f6bff" stroke-width="4" stroke-linecap="round"/>
+   <path id="pet_skin" d="M60 8 C63 40 74 55 108 62 C74 69 63 84 60 112 C57 84 46 69 12 62 C46 55 57 40 60 8Z" fill="url(#g_happy)"/>
+   <path d="M60 18 C61 38 66 48 76 54" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" opacity=".45"/>
+   <path d="M44 74 L52 74 L55 69 L59 80 L62 72 L76 72" fill="none" stroke="#fff" stroke-width="1.8" stroke-linejoin="round" opacity=".7"/>
+   <g class="pet_eye_open" fill="#1d1b3a"><ellipse cx="52" cy="58" rx="3.6" ry="4.6"/><ellipse cx="68" cy="58" rx="3.6" ry="4.6"/>
+     <circle cx="53.2" cy="56.5" r="1.3" fill="#fff"/><circle cx="69.2" cy="56.5" r="1.3" fill="#fff"/></g>
+   <g class="pet_eye_shut" stroke="#1d1b3a" stroke-width="2.6" stroke-linecap="round" fill="none"><path d="M48 59 Q52 62 56 59"/><path d="M64 59 Q68 62 72 59"/></g>
+   <g class="pet_eye_wide" fill="#fff" stroke="#1d1b3a" stroke-width="1.6"><circle cx="52" cy="57" r="5.5"/><circle cx="68" cy="57" r="5.5"/>
+     <circle cx="52" cy="57" r="2" fill="#1d1b3a"/><circle cx="68" cy="57" r="2" fill="#1d1b3a"/></g>
+   <ellipse cx="46" cy="65" rx="4" ry="2.4" fill="#ffb3e6" opacity=".8"/><ellipse cx="74" cy="65" rx="4" ry="2.4" fill="#ffb3e6" opacity=".8"/>
+   <path id="pet_mouth" d="M55 65 Q60 70 65 65" fill="none" stroke="#1d1b3a" stroke-width="2.4" stroke-linecap="round"/>
+   <path class="pet_spark" d="M98 22 L100 28 L106 30 L100 32 L98 38 L96 32 L90 30 L96 28Z" fill="#ffe27a"/>
+   <path class="pet_spark" d="M20 30 L21 33 L24 34 L21 35 L20 38 L19 35 L16 34 L19 33Z" fill="#9fd0ff"/>
+   <path class="pet_sweat" d="M84 36 C80 44 80 48 84 49 C88 48 88 44 84 36Z" fill="#7cc7ff"/>
+   <text class="pet_zzz" x="80" y="30" fill="#b9c4ff" font-size="16" font-weight="700">z<tspan font-size="12" dy="-8">z</tspan></text>
+   <text class="pet_q" x="80" y="34" fill="#ffe27a" font-size="22" font-weight="700">?</text>
   </g>
  </svg>
 </div>
-<button id="pet_call">叫出噗噗</button>
+<button id="pet_call">叫出 Gemini 小助手</button>
 <script>
 function plot(id, xs, ys, opt){
   const c=document.getElementById(id), d=window.devicePixelRatio||1;
@@ -101,19 +113,22 @@ function plot(id, xs, ys, opt){
   if(opt.mx){g.fillStyle='#ff4d4d'; opt.mx.forEach((x,i)=>{g.beginPath();
     g.moveTo(X(x)-5,Y(opt.my[i])-9); g.lineTo(X(x)+5,Y(opt.my[i])-9); g.lineTo(X(x),Y(opt.my[i])-1); g.fill();});}
 }
-async function askAI(){
+async function askAI(fromPet){
   const b=document.getElementById('ai_btn'), out=document.getElementById('ai_out'), meta=document.getElementById('ai_meta');
   b.disabled=true; meta.textContent='Gemini 分析中...'; 
   try{
     const r=await fetch('api/ai',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({question:document.getElementById('ai_q').value})});
     const j=await r.json();
+    b.disabled=false;
     if(j.error){meta.textContent='AI 無法分析：'+j.error; }
-    else{out.textContent=j.text; pet.talk('Gemini 分析好了，往下看看！'); meta.textContent=new Date().toLocaleTimeString()+' ／ 模型 '+j.model+(j.cached?'（剛剛的結果）':'');}
+    else{out.textContent=j.text; if(!fromPet) pet.talk('分析好了，往下看看！'); meta.textContent=new Date().toLocaleTimeString()+' ／ 模型 '+j.model+(j.cached?'（剛剛的結果）':'');}
+    return j;
   }catch(err){meta.textContent='連線失敗：'+err;}
   b.disabled=false;
+  return null;
 }
-// ---------------------------------------------------------------- 桌寵「噗噗」
+// ---------------------------------------------------------------- 桌寵：Gemini 擬人小助手
 // 跳動速度 = 目前心率（每拍 60/BPM 秒）；心率 > 100 緊張發抖、< 55 想睡、信號不好時疑惑、電腦離線就睡覺。
 const pet=(()=>{
   const el=document.getElementById('pet'), say=document.getElementById('pet_say'), mouth=document.getElementById('pet_mouth');
@@ -122,14 +137,16 @@ const pet=(()=>{
   const store=(k,v)=>{try{ if(v===undefined) return localStorage.getItem(k); localStorage.setItem(k,v);}catch(e){return null;}};
   const MOUTH={happy:'M53 70 Q60 77 67 70', nervous:'M52 73 Q56 69 60 73 Q64 77 68 73', sleep:'M56 72 Q60 74 64 72',
                confused:'M54 73 L66 71', excited:'M52 69 Q60 82 68 69 Z'};
-  const COLOR={happy:'#ff5d73', nervous:'#ff3d3d', sleep:'#d9677a', confused:'#e8748a', excited:'#ff4f6d'};
-  function talk(t,ms){ say.textContent=t; say.classList.add('show'); clearTimeout(sayTimer);
+  const COLOR={happy:'url(#g_happy)', nervous:'url(#g_nervous)', sleep:'url(#g_sleep)', confused:'url(#g_confused)', excited:'url(#g_excited)'};
+  let pinned=0;                 // AI 回答顯示期間，表情變化不要蓋掉對話泡泡
+  function talk(t,ms,pin){ if(!pin && Date.now()<pinned) return; if(pin) pinned=Date.now()+(ms||3500); say.textContent=t; say.classList.add('show'); clearTimeout(sayTimer);
     sayTimer=setTimeout(()=>say.classList.remove('show'), ms||3500); lastTalk=Date.now(); }
   function setMood(m){
     if(m===mood) return; mood=m;
     el.classList.remove('nervous','sleep','confused'); if(m!=='happy'&&m!=='excited') el.classList.add(m);
     mouth.setAttribute('d',MOUTH[m]); mouth.setAttribute('fill', m==='excited'?'#222':'none'); skin.setAttribute('fill',COLOR[m]);
-    const lines={nervous:'心跳好快！深呼吸～', sleep:'呼…好安靜…', confused:'咦？訊號怪怪的，手指放好喔', happy:'訊號良好，我跟著你一起跳！'};
+    const lines={nervous:'心跳好快！先深呼吸，我陪你～', sleep:'呼…好安靜…（點我叫醒我）', confused:'嗯？訊號怪怪的，手指放好我再幫你看',
+                 happy:'訊號良好！想知道結果就點我，我幫你分析 ✦'};
     if(lines[m]) talk(lines[m]);
   }
   function update(d){
@@ -145,12 +162,23 @@ const pet=(()=>{
     if(Date.now()-lastTalk>45000 && d.ok && bpm) talk('現在 '+bpm+' BPM'+(d.hp!==undefined?'\n濾波 '+d.hp.toFixed(2)+'–'+d.lp.toFixed(2)+' Hz':''));
   }
   // 點一下：說目前狀態或小知識
-  const TIPS=['波峰法看時間、FFT 看頻率，兩個一致才可信','高通調太高，基頻被濾掉，心率會變兩倍喔','低通調太低，波形會不見','120 Hz 燈光在 100 Hz 取樣會混疊到 20 Hz','下面可以請 Gemini 幫你分析！'];
+  const TIPS=['我是用 Gemini 分析的，但不是醫生喔，不舒服要看醫生','波峰法看時間、FFT 看頻率，兩個一致才可信','高通調太高，基頻被濾掉，心率會變兩倍喔','低通調太低，波形會不見','120 Hz 燈光在 100 Hz 取樣會混疊到 20 Hz','下面可以請 Gemini 幫你分析！'];
   let dragged=false;
-  el.addEventListener('click',e=>{
-    if(dragged||e.target.id==='pet_x') return;
-    const prev=mood; setMood('excited'); setTimeout(()=>{mood=''; if(last) update(last); else setMood(prev||'happy');},1200);
-    talk(last&&last.bpm?('你的心率 '+last.bpm+' BPM！\n'+TIPS[Math.floor(Math.random()*TIPS.length)]):TIPS[Math.floor(Math.random()*TIPS.length)],4500);
+  // 點一下：真的去問 Gemini（呼叫同一個 /api/ai），把回答的開頭用對話泡泡說出來；一分鐘內再點就說小知識
+  let lastAsk=0, busy=false;
+  function brief(t){ t=t.replace(/[*#`>]/g,'').replace(/\n{2,}/g,'\n').trim(); return t.length>140?t.slice(0,140)+'…\n（完整內容在下方 AI 分析）':t; }
+  el.addEventListener('click',async e=>{
+    if(dragged||e.target.id==='pet_x'||busy) return;
+    if(Date.now()-lastAsk<60000){
+      setMood('excited'); setTimeout(()=>{mood=''; if(last) update(last);},1200);
+      talk((last&&last.bpm?'你的心率 '+last.bpm+' BPM！\n':'')+TIPS[Math.floor(Math.random()*TIPS.length)],5000); return;
+    }
+    busy=true; lastAsk=Date.now(); el.classList.add('thinking'); talk('讓我想想… ✦',60000,true);
+    const j=await askAI(true);
+    el.classList.remove('thinking'); busy=false; pinned=0;
+    if(!j) talk('連不上伺服器，等一下再試',5000,true);
+    else if(j.error) talk(j.error.includes('GEMINI_API_KEY')?'我還沒拿到 Gemini 金鑰，請先設定 GEMINI_API_KEY':'這次沒辦法分析：'+j.error,7000,true);
+    else { setMood('excited'); setTimeout(()=>{mood=''; if(last) update(last);},1500); talk(brief(j.text),15000,true); }
   });
   // 拖曳（滑鼠與手機觸控都可以），位置記在瀏覽器
   let sx,sy,ox,oy;
@@ -166,7 +194,7 @@ const pet=(()=>{
   try{ const p=JSON.parse(store('pet_pos')||'null'); if(p) place(p[0],p[1]); }catch(e){}
   function show(v){ el.style.display=v?'block':'none'; call.style.display=v?'none':'block'; store('pet_hidden',v?'0':'1'); }
   document.getElementById('pet_x').onclick=()=>show(false); call.onclick=()=>{show(true); talk('我回來了！');};
-  if(store('pet_hidden')==='1') show(false); else setTimeout(()=>talk('嗨！我是噗噗，我會跟著你的心跳跳動'),800);
+  if(store('pet_hidden')==='1') show(false); else setTimeout(()=>talk('嗨！我是 Gemini 小助手 ✦\n我會跟著你的心跳跳，點我就幫你分析'),800);
   return {update, talk};
 })();
 const es=new EventSource('stream');
