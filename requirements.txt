@@ -1,0 +1,6 @@
+# 電腦端（heart_monitor.py）
+pyserial
+numpy
+scipy
+matplotlib
+flask

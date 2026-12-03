@@ -15,6 +15,10 @@ Arduino 端上傳 analogread.ino（每行 micros,adc，預設 100 Hz）。
   - 信號品質紅綠燈與警告原因（延伸 7）
   - 自動記錄 CSV（延伸 1）
   - 背景網頁伺服器，手機連同一個 WiFi 打開視窗上顯示的網址即可觀看（延伸 9、10）
+  - 搖桿即時調整濾波器：X 軸（A1）調高通、Y 軸（A2）調低通、按下（D2）回預設；
+    沒有搖桿時用視窗上的滑桿或方向鍵 ← → ↑ ↓。頻率響應、頻譜上的截止線、濾波後波形跟著變
+  - --cloud：資料上傳到 Google Cloud Run 上的雲端儀表板（cloud/app.py），任何地方都能看
+  - Gemini AI：網頁上按「請 Gemini 分析」，把心率摘要送給 Gemini 解說（需要 GEMINI_API_KEY）
   - 離線分析（延伸 2、5、探究 E）與探究題 (A)–(D) 用 --analyze 執行（見下方用法）
 視窗右上角可切換成 matplotlib 視窗（同樣的圖與功能），matplotlib 視窗下方也能切回來。
 
@@ -26,6 +30,7 @@ Arduino 端上傳 analogread.ino（每行 micros,adc，預設 100 Hz）。
     python heart_monitor.py --ui basic       必做版簡易視窗
     python heart_monitor.py --fs 200         取樣頻率改成 200 Hz（Tk 視窗上方也能選）
     python heart_monitor.py --no-web --no-csv
+    python heart_monitor.py --cloud https://xxx.a.run.app --cloud-token 密碼   同步上傳到雲端儀表板
     python heart_monitor.py --analyze offline --files record.csv   不開視窗直接分析
     python heart_monitor.py --analyze rate --files record.csv      (A) 取樣率降到多少心率開始出錯
     python heart_monitor.py --analyze rate --demo --rates 10 8 6 5 4 3 2 --antialias
@@ -77,6 +82,18 @@ MIN_PULSE_ADC = 3.0      # 濾波後脈搏峰對峰值小於幾個 ADC，只是�
 HR_AVG_BEATS = 8         # 畫面上的心率取最近幾拍的中位數
 ERR_BPM_MAX = 5.0        # 探究題 (A)(C)：和參考值差幾 BPM 以內算 OK
 
+# 搖桿即時調整濾波器（Arduino A1 = X 軸 → 高通、A2 = Y 軸 → 低通、D2 = 按鍵 → 回到預設）
+# 搖桿放開會彈回中間，所以用「推多遠 = 改多快」：推到底每秒變 2 倍（對數刻度，低頻也調得細）
+HP_RANGE = (0.10, 2.00)  # 高通截止頻率可調範圍 Hz（預設 BAND[0] = 0.67 Hz = 40 BPM）
+LP_RANGE = (1.00, 20.0)  # 低通截止頻率可調範圍 Hz（預設 BAND[1] = 3.33 Hz = 200 BPM），另外不超過 0.45·fs
+CUT_GAP = 0.3            # 低通至少要比高通高多少 Hz
+JOY_CENTER = 512         # 搖桿中間的 ADC 值
+JOY_DEAD = 70            # 中間附近 ±70 不動作（搖桿回中時不會剛好 512）
+JOY_OCT_PER_SEC = 1.0    # 推到底時每秒變幾個八度（1 = 每秒 ×2）
+JOY_INVERT_X = False     # 方向相反時改成 True
+JOY_INVERT_Y = False
+KEY_STEP = 2 ** (1 / 6)  # 鍵盤方向鍵（沒有搖桿時）每按一下 ×1.12（1/6 個八度）
+
 
 # ============================================================================
 # 共用：序列埠、模擬信號、Lesson 8/9 前處理與波峰間期法（必做）
@@ -100,9 +117,10 @@ def find_port():
     return port
 
 
-def serial_source(port, fs=None):
+def serial_source(port, fs=None, on_joy=None):
     """讀取 Arduino 的 ``micros,adc`` 資料，產生 (秒, ADC, 原始 micros, 電腦收到的時間)；
-    暫時沒有資料時產生 None。fs 給定時先送 "R<Hz>" 要 Arduino 改取樣率。"""
+    暫時沒有資料時產生 None。fs 給定時先送 "R<Hz>" 要 Arduino 改取樣率。
+    搖桿資料行 ``J,x,y,sw``（新版 analogread.ino 約每 50 ms 一行）交給 on_joy(x, y, sw)，不進心率資料。"""
     import serial
 
     fs = fs or FS_NOMINAL
@@ -125,6 +143,14 @@ def serial_source(port, fs=None):
             pc_time = time.perf_counter()
             if not raw:
                 yield None        # 暫時沒有資料：讓主迴圈去更新畫面，視窗才不會沒有回應
+                continue
+            if raw[0] in "Jj":
+                try:
+                    parts = [int(v) for v in raw.split(",")[1:]]
+                    if on_joy and len(parts) >= 2:
+                        on_joy(parts[0], parts[1], parts[2] if len(parts) > 2 else 1)
+                except ValueError:
+                    pass
                 continue
             try:
                 tick_text, adc_text = raw.split(",")
@@ -178,11 +204,22 @@ def demo_source(bpm=72.0, realtime=True, seed=0, fs=None):
         n += 1
 
 
-def design_bandpass(fs, numtaps=None):
+def design_bandpass(fs, numtaps=None, band=None):
     """Lesson 8：0.67–3.33 Hz（40–200 BPM）帶通 FIR，長度 2 秒（100 Hz 時 201 點）。
-    fs 用 Arduino 時間戳量出來的值，不直接寫死 100 Hz。"""
-    return firwin(numtaps or numtaps_for(fs), [BAND[0], min(BAND[1], 0.45 * fs)],
-                  fs=fs, pass_zero=False)
+    fs 用 Arduino 時間戳量出來的值，不直接寫死 100 Hz。
+    band = (高通, 低通) 截止頻率；省略時用 BAND（搖桿可即時改，見 clamp_band）。"""
+    hp, lp = clamp_band(band or BAND, fs)
+    return firwin(numtaps or numtaps_for(fs), [hp, lp], fs=fs, pass_zero=False)
+
+
+def clamp_band(band, fs):
+    """把 (高通, 低通) 限制在可調範圍內，低通不超過 0.45·fs，且低通 > 高通 + CUT_GAP。"""
+    hp = float(min(max(band[0], HP_RANGE[0]), HP_RANGE[1]))
+    lp_max = min(LP_RANGE[1], 0.45 * fs)
+    lp = float(min(max(band[1], LP_RANGE[0], hp + CUT_GAP), lp_max))
+    if lp < hp + CUT_GAP:                       # 取樣率很低時，讓高通讓步
+        hp = max(HP_RANGE[0], lp - CUT_GAP)
+    return hp, lp
 
 
 def preprocess(y, fs, b=None):
@@ -350,10 +387,11 @@ def design_notch(f0=None, fs=None):
     return design_notches(freqs, fs)
 
 
-def design_filter(fs=None):
-    """整體濾波器 = Lesson 8 帶通 * 陷波（兩個 FIR 串接等於係數做卷積），都依 fs 設計。"""
+def design_filter(fs=None, band=None):
+    """整體濾波器 = Lesson 8 帶通 * 陷波（兩個 FIR 串接等於係數做卷積），都依 fs 設計。
+    band = (高通, 低通)：搖桿調整的截止頻率；省略時用預設 0.67–3.33 Hz。"""
     fs = fs or FS_NOMINAL
-    return np.convolve(design_bandpass(fs), design_notch(fs=fs))
+    return np.convolve(design_bandpass(fs, band=band), design_notch(fs=fs))
 
 
 def check_rate(fs, want=None):
@@ -475,7 +513,26 @@ def draw_zplane(a, h, fs, freqs):
 # 即時畫面：六張圖（原始、濾波＋心跳、頻譜、頻率響應、z 平面零點、每拍心率）
 # Tkinter 視窗與 matplotlib 視窗共用同一套畫圖程式
 # ============================================================================
-def build_figure(h, fs, fig):
+def filt_title(band, fs):
+    nf = notch_freqs(fs)
+    notch_txt = f" + {nf[0]:.0f} Hz notch" if nf else ""
+    return f"(4) After filter: detrend + FIR {band[0]:.2f}–{band[1]:.2f} Hz{notch_txt} (filtfilt)"
+
+
+def set_cutoff_marks(art, h, fs, band):
+    """搖桿改截止頻率後：更新頻率響應曲線、頻譜與頻率響應上的截止頻率虛線、濾波圖標題。"""
+    f, H = freq_response(h, fs)
+    art["resp"].set_data(f, 20 * np.log10(np.abs(H) + 1e-9))
+    art["resp"].h_obj = h
+    for k in ("resp", "spec"):
+        art[f"{k}_hp"].set_xdata([band[0], band[0]])
+        art[f"{k}_lp"].set_xdata([band[1], band[1]])
+    art["resp"].axes.set_title(f"(4) FIR |H|, {len(h)} taps: HP {band[0]:.2f} / LP {band[1]:.2f} Hz")
+    art["filt"].axes.set_title(filt_title(band, fs))
+
+
+def build_figure(h, fs, fig, band=None):
+    band = band or BAND
     gs = fig.add_gridspec(3, 2, width_ratios=(1.6, 1), height_ratios=(1, 1, 1.1))
     ax = dict(raw=fig.add_subplot(gs[0, 0]), filt=fig.add_subplot(gs[1, 0]),
               spec=fig.add_subplot(gs[0, 1]), resp=fig.add_subplot(gs[1, 1]),
@@ -488,8 +545,7 @@ def build_figure(h, fs, fig):
     art["filt"], = ax["filt"].plot([], [], "g-", lw=1.2, animated=True)
     art["peaks"], = ax["filt"].plot([], [], "rv", ms=6, animated=True)
     nf = notch_freqs(fs)
-    notch_txt = f" + {nf[0]:.0f} Hz notch" if nf else ""
-    ax["filt"].set(title=f"(4) After filter: detrend + FIR 0.67–3.33 Hz{notch_txt} (filtfilt)",
+    ax["filt"].set(title=filt_title(band, fs),
                    xlabel="time relative to now [s]", ylabel="filtered", xlim=(-WIN_SEC, 0))
 
     art["spec"], = ax["spec"].plot([], [], "k-", lw=1, animated=True)
@@ -501,13 +557,18 @@ def build_figure(h, fs, fig):
     spec_max = spec_xmax(fs)
     ax["spec"].set(title=f"(3) Spectrum of last 10 s (fs {fs:.0f} Hz)", xlabel="f [Hz]",
                    ylabel="dB (re max)", xlim=(0, spec_max), ylim=(-70, 6))
+    # 搖桿調整的高通 / 低通截止頻率（綠色虛線），頻譜上看得出哪些頻率被留下來
+    art["spec_hp"] = ax["spec"].axvline(band[0], color="green", ls="--", lw=1.2,
+                                        label="filter HP / LP (joystick)")
+    art["spec_lp"] = ax["spec"].axvline(band[1], color="green", ls="--", lw=1.2)
     ax["spec"].legend(loc="upper right", fontsize=7)
 
-    f, H = freq_response(h, fs)
-    ax["resp"].plot(f, 20 * np.log10(np.abs(H) + 1e-9), "m-")
+    art["resp"], = ax["resp"].plot([], [], "m-")
     ax["resp"].axvspan(*BAND, color="orange", alpha=0.25)
-    ax["resp"].set(title=f"(4) FIR frequency response ({len(h)} taps)", xlabel="f [Hz]",
-                   ylabel="|H| [dB]", xlim=(0, fs / 2), ylim=(-80, 5))
+    art["resp_hp"] = ax["resp"].axvline(band[0], color="green", ls="--", lw=1.2)
+    art["resp_lp"] = ax["resp"].axvline(band[1], color="green", ls="--", lw=1.2)
+    ax["resp"].set(xlabel="f [Hz]", ylabel="|H| [dB]", xlim=(0, fs / 2), ylim=(-80, 5))
+    set_cutoff_marks(art, h, fs, band)
 
     art["trend"], = ax["trend"].plot([], [], "r.-", animated=True)
     ax["trend"].set(title="(6) Heart rate, updated at every beat",
@@ -541,6 +602,10 @@ def update_figure(ax, art, r):
     if len(t) < 2:
         return False
     rescale = False
+    h = r.get("h")
+    if h is not None and h is not getattr(art["resp"], "h_obj", None) and r.get("band"):
+        set_cutoff_marks(art, h, r["h_fs"], r["band"])   # 截止頻率改了：靜態圖要整張重畫
+        rescale = True
     show = t >= t[-1] - WIN_SEC
     tr = t[show] - t[-1]
     art["raw"].set_data(tr, y[show])
@@ -613,6 +678,8 @@ def status_text(r):
     peak_txt = f"{r['bpm_peak']:.0f}" if r["bpm_peak"] else "--"
     fft_txt = f"{fft['bpm']:.0f}±{fft['res'] / 2:.0f}" if fft else "--"
     detail = f"peak {peak_txt} / FFT {fft_txt} BPM / fs {r['fs']:.1f} Hz"   # 圖上用英文，避免缺中文字型
+    if r.get("band"):
+        detail += f" / HP {r['band'][0]:.2f} LP {r['band'][1]:.2f} Hz"
     return (f"{bpm:.0f}" if bpm else "--"), r["ok"], r["warns"], detail
 
 
@@ -632,6 +699,11 @@ class HRMonitor:
         self.beat_t, self.beat_bpm = [], []
         self.last_beat = None
         self.n_reject = 0
+        self.band = tuple(BAND)                      # (高通, 低通)：搖桿或滑桿即時調整
+        self.band_rev = 0                            # 每改一次加 1，分析執行緒看到就重新設計濾波器
+        self.h_rev = 0
+        self.joy_last = None                         # 上一筆搖桿資料的時間（算「推多久」用）
+        self.joy_state = dict(x=None, y=None, sw=1, connected=False)
         self.h, self.h_fs = design_filter(fs), fs
         self.lock = threading.Lock()
         self.latest = dict(ready=False, t=np.array([]), y=np.array([]), elapsed=0.0)
@@ -640,6 +712,49 @@ class HRMonitor:
         with self.lock:
             self.ts.append(t)
             self.ys.append(adc)
+
+    # ------------------------------------------------ 搖桿 / 滑桿調整截止頻率
+    def set_band(self, hp=None, lp=None):
+        """設定（高通, 低通）截止頻率 Hz，自動限制範圍；回傳實際套用的值。"""
+        with self.lock:
+            hp = self.band[0] if hp is None else hp
+            lp = self.band[1] if lp is None else lp
+            band = clamp_band((hp, lp), self.h_fs)
+            if band != self.band:
+                self.band = band
+                self.band_rev += 1
+            return self.band
+
+    def reset_band(self):
+        return self.set_band(*BAND)
+
+    def nudge_band(self, hp_factor=1.0, lp_factor=1.0):
+        """鍵盤方向鍵：截止頻率乘上一個倍數（對數刻度）。"""
+        hp, lp = self.band
+        return self.set_band(hp * hp_factor, lp * lp_factor)
+
+    def joystick(self, x, y, sw=1, now=None):
+        """Arduino 傳來的搖桿 ADC 值（0–1023，中間約 512）。搖桿放開會回中，所以用速度控制：
+        偏離中間越多改得越快，推到底每秒 ×2^JOY_OCT_PER_SEC；按下按鍵（sw = 0）回到預設。"""
+        now = time.perf_counter() if now is None else now
+        dt = 0.0 if self.joy_last is None else min(now - self.joy_last, 0.2)
+        self.joy_last = now
+        pressed = sw == 0 and self.joy_state.get("sw", 1) != 0
+        self.joy_state = dict(x=x, y=y, sw=sw, connected=True)
+        if pressed:
+            self.reset_band()
+            return
+
+        def speed(v, invert):
+            d = (v - JOY_CENTER) * (-1 if invert else 1)
+            if abs(d) <= JOY_DEAD:
+                return 0.0
+            return np.sign(d) * (abs(d) - JOY_DEAD) / (JOY_CENTER - JOY_DEAD)
+
+        ux, uy = speed(x, JOY_INVERT_X), speed(y, JOY_INVERT_Y)
+        if dt > 0 and (ux or uy):
+            k = JOY_OCT_PER_SEC * dt
+            self.nudge_band(2 ** (ux * k), 2 ** (uy * k))
 
     def run(self, stop_event, period=0.12):
         """分析執行緒：每 period 秒分析一次，結果放在 self.latest。"""
@@ -655,20 +770,28 @@ class HRMonitor:
             t = np.fromiter(self.ts, float)
             y = np.fromiter(self.ys, float)
         if len(t) < 2:
-            return dict(ready=False, t=t, y=y, elapsed=0.0)
+            return dict(ready=False, t=t, y=y, elapsed=0.0, band=self.band,
+                        joy=dict(self.joy_state))
         m = t >= t[-1] - BUF_SEC                     # 只用最近 BUF_SEC 秒
         t, y = t[m], y[m]
         fs = measured_fs(t)
         if len(t) > fs * 2:
             # 取樣率（量測值）和濾波器設計時差超過 1%：依新的取樣率重新設計帶通＋陷波
             if abs(fs - self.h_fs) > max(0.5, 0.01 * fs):
-                self.h, self.h_fs = design_filter(fs), fs
+                self.band = clamp_band(self.band, fs)
+                self.h, self.h_fs = design_filter(fs, self.band), fs
             if not self.fs_warned and t[-1] - t[0] > 3:
                 self.fs_warned = check_rate(fs, self.fs_set) or True
+        with self.lock:
+            band, rev = self.band, self.band_rev
+        if rev != self.h_rev:                        # 搖桿改了截止頻率：重新設計 FIR
+            self.h_rev = rev
+            self.h = design_filter(self.h_fs, band)
+        extra = dict(band=band, joy=dict(self.joy_state))
         z = filter_signal(y, self.h)
         if z is None:
             return dict(ready=False, t=t, y=y, fs=fs, h=self.h, h_fs=self.h_fs,
-                        elapsed=t[-1] - t[0])
+                        elapsed=t[-1] - t[0], **extra)
 
         peaks = detect_beats(z, fs)
         tp = t[peaks]
@@ -686,7 +809,7 @@ class HRMonitor:
                     peaks=peaks, fft=fft,
                     bpm_peak=bpm_peak, bpm_now=bpm_now, ok=ok, warns=warns,
                     spec_f=f, spec_db=mag, beat_t=list(self.beat_t),
-                    beat_bpm=list(self.beat_bpm), elapsed=t[-1] - t[0])
+                    beat_bpm=list(self.beat_bpm), elapsed=t[-1] - t[0], **extra)
 
     def _update_beats(self, t, tp, ok, fft):
         """延伸 (6)：每出現一個確定的新波峰（離資料尾端 0.5 s 以上）就更新一次 BPM；
@@ -739,7 +862,7 @@ class Session:
         n_written = 0
         try:
             source = (demo_source(fs=self.fs) if self.demo
-                      else serial_source(self.port, fs=self.fs))
+                      else serial_source(self.port, fs=self.fs, on_joy=self.monitor.joystick))
             if self.csv_path:
                 csv_file = open(self.csv_path, "w", newline="", encoding="utf-8")
                 writer = csv.writer(csv_file)
@@ -775,72 +898,25 @@ def default_csv_name():
 # 用 Server-Sent Events 由伺服器主動推播；網頁圖表用瀏覽器內建 canvas，不需網路
 # ============================================================================
 PUSH_SEC = 0.25
-PAGE = """<!doctype html>
-<html lang="zh-Hant"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>心率監測</title>
-<style>
- body{margin:0;font-family:system-ui,sans-serif;background:#111;color:#eee}
- header{display:flex;align-items:center;gap:16px;padding:12px 16px;flex-wrap:wrap}
- #bpm{font-size:64px;font-weight:700;min-width:190px}
- #bpm small{font-size:22px;font-weight:400;color:#aaa}
- #lamp{width:22px;height:22px;border-radius:50%;background:#666}
- #status{font-size:15px;line-height:1.4}
- #detail{font-size:13px;color:#aaa;width:100%}
- .card{margin:8px 12px;background:#1c1c1c;border-radius:10px;padding:8px}
- .card h3{margin:2px 6px 6px;font-size:14px;color:#bbb;font-weight:500}
- canvas{width:100%;height:160px;display:block}
-</style></head><body>
-<header><div id="bpm">-- <small>BPM</small></div><div id="lamp"></div>
-<div id="status">連線中...</div><div id="detail"></div></header>
-<div class="card"><h3>原始信號（ADC）</h3><canvas id="c_raw"></canvas></div>
-<div class="card"><h3>濾波後波形與心跳</h3><canvas id="c_filt"></canvas></div>
-<div class="card"><h3>每拍心率（最近 60 秒）</h3><canvas id="c_trend"></canvas></div>
-<script>
-function plot(id, xs, ys, opt){
-  const c=document.getElementById(id), d=window.devicePixelRatio||1;
-  c.width=c.clientWidth*d; c.height=c.clientHeight*d;
-  const g=c.getContext('2d'); g.scale(d,d);
-  const W=c.clientWidth, H=c.clientHeight, P=34;
-  g.clearRect(0,0,W,H);
-  const v=ys.filter(a=>a!==null);
-  if(!v.length) return;
-  let lo=opt.ylo!==undefined?opt.ylo:Math.min(...v), hi=opt.yhi!==undefined?opt.yhi:Math.max(...v);
-  if(hi-lo<1e-6){hi+=1;lo-=1;} if(opt.ylo===undefined){const pad=(hi-lo)*0.1; lo-=pad; hi+=pad;}
-  const X=x=>P+(x-opt.xlo)/(opt.xhi-opt.xlo)*(W-P-6), Y=y=>6+(hi-y)/(hi-lo)*(H-24);
-  g.strokeStyle='#333'; g.fillStyle='#888'; g.font='11px sans-serif'; g.lineWidth=1;
-  for(let i=0;i<=3;i++){const yy=lo+(hi-lo)*i/3; g.beginPath(); g.moveTo(P,Y(yy)); g.lineTo(W-6,Y(yy)); g.stroke();
-    g.fillText(yy.toFixed(Math.abs(hi-lo)<10?1:0),2,Y(yy)+4);}
-  g.strokeStyle=opt.color; g.lineWidth=1.6; g.beginPath(); let pen=false;
-  xs.forEach((x,i)=>{const y=ys[i]; if(y===null){pen=false;return;}
-    if(pen) g.lineTo(X(x),Y(y)); else {g.moveTo(X(x),Y(y)); pen=true;}
-    if(opt.dots){g.stroke(); g.fillStyle=opt.color; g.fillRect(X(x)-2,Y(y)-2,4,4); g.beginPath(); g.moveTo(X(x),Y(y));}});
-  g.stroke();
-  if(opt.mx){g.fillStyle='#ff4d4d'; opt.mx.forEach((x,i)=>{g.beginPath();
-    g.moveTo(X(x)-5,Y(opt.my[i])-9); g.lineTo(X(x)+5,Y(opt.my[i])-9); g.lineTo(X(x),Y(opt.my[i])-1); g.fill();});}
-}
-const es=new EventSource('/stream');
-es.onmessage=e=>{
-  const d=JSON.parse(e.data), st=document.getElementById('status');
-  if(d.error){st.textContent='錯誤：'+d.error; st.style.color='#ff6b6b'; return;}
-  if(d.t) plot('c_raw', d.t, d.raw, {xlo:-5,xhi:0,color:'#4ea3ff'});
-  if(!d.ready){st.textContent='收集資料中... '+d.elapsed+' s'; st.style.color='#eee'; return;}
-  plot('c_filt', d.t, d.filt, {xlo:-5,xhi:0,color:'#4cd964',mx:d.peaks_t,my:d.peaks_z});
-  plot('c_trend', d.trend_t, d.trend_bpm, {xlo:-60,xhi:0,ylo:40,yhi:160,color:'#ff6b6b',dots:true});
-  document.getElementById('bpm').innerHTML=(d.bpm??'--')+' <small>BPM</small>';
-  document.getElementById('bpm').style.color=d.ok?'#fff':'#ff6b6b';
-  document.getElementById('lamp').style.background=d.ok?'#4cd964':'#ff3b30';
-  st.innerHTML=d.ok?'信號良好':d.warns.slice(0,3).join('<br>'); st.style.color=d.ok?'#4cd964':'#ff6b6b';
-  document.getElementById('detail').textContent='波峰法 '+(d.bpm_peak??'--')+' ／ FFT '+(d.bpm_fft??'--')+' BPM ／ fs '+d.fs+' Hz';
-};
-es.onerror=()=>{document.getElementById('status').textContent='連線中斷，重新連線中...';};
-</script></body></html>"""
+DASHBOARD_HTML = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dashboard.html")
+
+
+def load_page():
+    """手機網頁（雲端 cloud/app.py 也用同一個檔案）。"""
+    try:
+        with open(DASHBOARD_HTML, encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return ("<meta charset='utf-8'><h3>找不到 dashboard.html，請把它放在 heart_monitor.py 同一個資料夾</h3>")
 
 
 def web_payload(r):
     """把分析結果整理成網頁要的 JSON（只送最後 WIN_SEC 秒，降為 50 點/秒）。"""
     t, y = r["t"], r["y"]
     out = dict(ready=bool(r.get("ready")), elapsed=round(float(r.get("elapsed", 0)), 1))
+    if r.get("band"):
+        out.update(hp=round(r["band"][0], 3), lp=round(r["band"][1], 3),
+                   joy=bool(r.get("joy", {}).get("connected")))
     if len(t) < 2:
         return out
     step = max(1, int(round(measured_fs(t) / 50)))      # 不管取樣率多少，都降成約 50 點/秒
@@ -883,6 +959,14 @@ class WebServer:
         self.get_session, self.port = get_session, port
         self.url = None
         self.error = None
+        self._advisor = None
+
+    def advisor(self):
+        if self._advisor is None:
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            from gemini_ai import GeminiAdvisor
+            self._advisor = GeminiAdvisor()
+        return self._advisor
 
     def start(self):
         try:
@@ -905,7 +989,20 @@ class WebServer:
 
         @app.route("/")
         def index():
-            return PAGE
+            return load_page()
+
+        @app.route("/api/ai", methods=["POST"])
+        def ai():
+            # 延伸：Gemini AI 解說（需要環境變數 GEMINI_API_KEY）
+            from flask import jsonify, request
+            sess = self.get_session()
+            if sess is None:
+                return jsonify(error="電腦端尚未開始量測")
+            q = (request.get_json(silent=True) or {}).get("question")
+            try:
+                return jsonify(self.advisor().analyse(web_payload(sess.monitor.latest), question=q))
+            except Exception as exc:
+                return jsonify(error=str(exc))
 
         @app.route("/stream")
         def stream():
@@ -928,6 +1025,53 @@ class WebServer:
         print(f"手機（同一個 WiFi）打開 {self.url}　電腦上打開 http://127.0.0.1:{self.port}")
         return self
 
+
+
+class CloudUploader:
+    """把儀表板資料每秒上傳到雲端伺服器（cloud/app.py，部署在 Google Cloud Run），
+    任何地方的手機或電腦打開雲端網址就能看即時心率，並請 Gemini AI 分析。
+    token 要和雲端的 UPLOAD_TOKEN 環境變數一樣，避免別人上傳假資料。"""
+
+    def __init__(self, get_session, url, token, period=1.0):
+        self.get_session = get_session
+        self.url = url.rstrip("/") + "/api/push"
+        self.token = token or ""
+        self.period = period
+        self.status = "雲端：連線中..."
+        self.n_ok = 0
+
+    def start(self):
+        threading.Thread(target=self._loop, daemon=True).start()
+        print(f"資料同步上傳到雲端 {self.url}")
+        return self
+
+    def _loop(self):
+        import urllib.error
+        import urllib.request
+        fails = 0
+        while True:
+            sess = self.get_session()
+            if sess is not None and not sess.error:
+                body = json.dumps(web_payload(sess.monitor.latest)).encode("utf-8")
+                req = urllib.request.Request(self.url, data=body, method="POST", headers={
+                    "Content-Type": "application/json", "X-Upload-Token": self.token})
+                try:
+                    with urllib.request.urlopen(req, timeout=8) as resp:
+                        resp.read()
+                    self.n_ok += 1
+                    fails = 0
+                    self.status = "雲端：同步中"
+                except urllib.error.HTTPError as exc:
+                    fails += 1
+                    self.status = ("雲端：token 不對（檢查 --cloud-token 與 UPLOAD_TOKEN）"
+                                   if exc.code in (401, 403) else f"雲端：錯誤 {exc.code}")
+                except Exception as exc:          # 沒網路、雲端在冷啟動
+                    fails += 1
+                    self.status = f"雲端：連不到（{type(exc).__name__}），重試中"
+                if fails in (1, 10):
+                    print(f"[warn] {self.status}")
+            # 連續失敗時拉長間隔（最多 10 秒），不要一直打
+            time.sleep(min(10.0, self.period * (1 + fails)))
 
 
 # ============================================================================
@@ -1832,10 +1976,39 @@ class App:
         self.file_label = tk.Label(root, text="", font=("Arial", 10), fg="gray30", anchor="w")
         self.file_label.pack(side=tk.TOP, fill=tk.X, padx=12)
 
+        # ---- 濾波器截止頻率：Arduino 搖桿（X → 高通、Y → 低通、按下 → 預設）、滑桿或方向鍵都能調
+        frow = ttk.Frame(root, padding=(10, 2))
+        frow.pack(side=tk.TOP, fill=tk.X)
+        self.band = tuple(BAND)                       # 還沒開始量測時也記住，開始時套用
+        self.hp_var = tk.DoubleVar(value=self.band[0])
+        self.lp_var = tk.DoubleVar(value=self.band[1])
+        ttk.Label(frow, text="高通 HP").pack(side=tk.LEFT)
+        self.hp_scale = ttk.Scale(frow, from_=HP_RANGE[0], to=HP_RANGE[1], length=200,
+                                  variable=self.hp_var, command=lambda v: self.on_scale())
+        self.hp_scale.pack(side=tk.LEFT, padx=4)
+        ttk.Label(frow, text="低通 LP").pack(side=tk.LEFT, padx=(12, 0))
+        self.lp_scale = ttk.Scale(frow, from_=LP_RANGE[0], to=LP_RANGE[1], length=200,
+                                  variable=self.lp_var, command=lambda v: self.on_scale())
+        self.lp_scale.pack(side=tk.LEFT, padx=4)
+        ttk.Button(frow, text="預設 0.67–3.33 Hz", command=self.reset_band).pack(side=tk.LEFT, padx=8)
+        self.band_label = tk.Label(frow, text="", font=("Arial", 12, "bold"), fg="darkgreen")
+        self.band_label.pack(side=tk.LEFT, padx=8)
+        self.joy_label = tk.Label(frow, text="", font=("Arial", 10), fg="gray30")
+        self.joy_label.pack(side=tk.LEFT, padx=8)
+        self._syncing = False
+        # 沒有搖桿時用方向鍵：← → 調高通、↑ ↓ 調低通、Home 回預設
+        root.bind("<Left>", lambda e: self.nudge(1 / KEY_STEP, 1))
+        root.bind("<Right>", lambda e: self.nudge(KEY_STEP, 1))
+        root.bind("<Up>", lambda e: self.nudge(1, KEY_STEP))
+        root.bind("<Down>", lambda e: self.nudge(1, 1 / KEY_STEP))
+        root.bind("<Home>", lambda e: self.reset_band())
+        self.show_band()
+
         # ---- 左邊：六張即時圖
         with plt.rc_context({"font.size": 8, "axes.titlesize": 9, "legend.fontsize": 7}):
             self.fig = Figure(figsize=(12, 7.4))
-            self.ax, self.art = build_figure(design_filter(FS_NOMINAL), FS_NOMINAL, self.fig)
+            self.ax, self.art = build_figure(design_filter(FS_NOMINAL, self.band), FS_NOMINAL,
+                                             self.fig, self.band)
         self.fig_fs = FS_NOMINAL
         self.canvas = FigureCanvasTkAgg(self.fig, master=root)
         widget = self.canvas.get_tk_widget()
@@ -1852,6 +2025,9 @@ class App:
             self.web = WebServer(lambda: self.session, args.web_port).start()
             self.web_label.config(text=f"手機網頁：{self.web.url}" if self.web.url
                                   else self.web.error)
+        self.cloud = None
+        if args.cloud:
+            self.cloud = CloudUploader(lambda: self.session, args.cloud, args.cloud_token).start()
 
         self.refresh_ports()
         root.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -1904,11 +2080,45 @@ class App:
         else:
             self.read_fs()
 
+    # ---------------------------------------------------------------- 截止頻率
+    def show_band(self):
+        hp, lp = self.band
+        self.band_label.config(text=f"HP {hp:.2f} Hz（{hp * 60:.0f} BPM） / LP {lp:.2f} Hz（{lp * 60:.0f} BPM）")
+
+    def apply_band(self, hp, lp):
+        """套用新的截止頻率：量測中交給分析執行緒，沒在量測時只更新圖。"""
+        if self.session:
+            self.band = self.session.monitor.set_band(hp, lp)
+        else:
+            self.band = clamp_band((hp, lp), self.fig_fs)
+            set_cutoff_marks(self.art, design_filter(self.fig_fs, self.band), self.fig_fs, self.band)
+            self.blitter.update(full=True)
+        self.sync_scales()
+
+    def sync_scales(self):
+        self._syncing = True
+        self.hp_var.set(self.band[0])
+        self.lp_var.set(self.band[1])
+        self._syncing = False
+        self.show_band()
+
+    def on_scale(self):
+        if not self._syncing:
+            self.apply_band(self.hp_var.get(), self.lp_var.get())
+
+    def nudge(self, kh, kl):
+        self.apply_band(self.band[0] * kh, self.band[1] * kl)
+
+    def reset_band(self):
+        self.apply_band(*BAND)
+
     def rebuild_figure(self, fs, h=None):
         """取樣率改變：頻率響應、z 平面、頻譜範圍、陷波頻率都跟著重畫。"""
         self.fig.clear()
+        self.band = clamp_band(self.band, fs)
         with plt.rc_context({"font.size": 8, "axes.titlesize": 9, "legend.fontsize": 7}):
-            self.ax, self.art = build_figure(design_filter(fs) if h is None else h, fs, self.fig)
+            self.ax, self.art = build_figure(design_filter(fs, self.band) if h is None else h,
+                                             fs, self.fig, self.band)
         self.fig_fs = fs
         self.blitter.set_artists(self.art)
         self.relayout()
@@ -1925,7 +2135,9 @@ class App:
         port = None if demo else choice.split(" - ")[0]
         csv_path = (self.args.csv or default_csv_name()) if self.csv_var.get() else None
         self.args.csv = None                         # 指定檔名只用第一次
-        self.session = Session(port=port, demo=demo, csv_path=csv_path, fs=fs).start()
+        self.session = Session(port=port, demo=demo, csv_path=csv_path, fs=fs)
+        self.session.monitor.set_band(*self.band)
+        self.session.start()
         self.btn.config(text="停止")
         self.file_label.config(text=f"記錄中：{os.path.abspath(csv_path)}" if csv_path else "")
         self.status.config(text="開啟序列埠中（Arduino 重新開機約 2 秒）...", fg="black")
@@ -1964,6 +2176,17 @@ class App:
         if h_fs and abs(h_fs - self.fig_fs) > 0.01 * h_fs:
             # 實際取樣率（時間戳量的）和圖上的不一樣，例如 Arduino 還是舊版 .ino：照實際值重畫
             self.rebuild_figure(h_fs, r["h"])
+        band = r.get("band")
+        if band and band != self.band:               # 搖桿（Arduino）改了截止頻率
+            self.band = band
+            self.sync_scales()
+        joy = r.get("joy") or {}
+        joy_txt = (f"搖桿 X {joy['x']} Y {joy['y']}" + ("（按下）" if joy.get("sw") == 0 else "")
+                   if joy.get("connected") else "沒有搖桿資料：用滑桿或方向鍵 ← → ↑ ↓ 調整")
+        if self.cloud:
+            joy_txt += "　｜　" + self.cloud.status
+        if joy_txt != self.joy_label.cget("text"):
+            self.joy_label.config(text=joy_txt)
         full = update_figure(self.ax, self.art, r)
         self.blitter.update(full=full)
         bpm, ok, warns, detail = status_text(r)
@@ -2021,7 +2244,12 @@ def mpl_main(args):
         print(f"CSV 記錄到 {csv_path}")
     if not args.no_web:
         WebServer(lambda: session, args.web_port).start()
+    if args.cloud:
+        CloudUploader(lambda: session, args.cloud, args.cloud_token).start()
 
+    # 沒有搖桿時用方向鍵調截止頻率：關掉 matplotlib 預設的方向鍵功能（上一頁 / 下一頁）
+    for k in ("keymap.back", "keymap.forward", "keymap.home"):
+        plt.rcParams[k] = [v for v in plt.rcParams[k] if v not in ("left", "right", "home")]
     fig = plt.figure(figsize=(11.5, 7.6))   # 筆電 1366×768 螢幕也放得下
     ax, art = build_figure(design_filter(FS_NOMINAL), FS_NOMINAL, fig)
     title = fig.suptitle("", fontsize=15, fontweight="bold")
@@ -2047,6 +2275,18 @@ def mpl_main(args):
     b1.on_clicked(on_analyse)
     b2 = Button(fig.add_axes((0.81, 0.008, 0.17, 0.035)), "Switch to Tk GUI")
     b2.on_clicked(on_switch)
+
+    def on_key(event):
+        m = session.monitor
+        step = {"left": (1 / KEY_STEP, 1), "right": (KEY_STEP, 1),
+                "up": (1, KEY_STEP), "down": (1, 1 / KEY_STEP)}.get(event.key)
+        if step:
+            m.nudge_band(*step)
+        elif event.key == "home":
+            m.reset_band()
+    fig.canvas.mpl_connect("key_press_event", on_key)
+    fig.text(0.01, 0.015, "Joystick X: high-pass, Y: low-pass, press: reset  (keys: ← → HP, ↑ ↓ LP, Home)",
+             fontsize=8, color="0.3")
     plt.show(block=False)
     print("plotting data...（關閉視窗或按 Ctrl-C 結束）")
     title.set_animated(True)                         # 標題文字每次都變，也用 blit
@@ -2070,7 +2310,7 @@ def mpl_main(args):
                 # 實際取樣率和設定不同（舊版 .ino）：重畫頻率響應、z 平面等靜態圖
                 for a in ax.values():
                     a.remove()
-                ax, new_art = build_figure(r["h"], h_fs, fig)
+                ax, new_art = build_figure(r["h"], h_fs, fig, r.get("band"))
                 art.update(new_art)
                 fig.tight_layout(rect=(0, 0.05, 1, 0.91))
                 blitter.set_artists(art)
@@ -2115,6 +2355,10 @@ def main():
     p.add_argument("--csv", help="CSV 檔名；預設 record_日期_時間.csv")
     p.add_argument("--no-web", action="store_true", help="不開手機網頁")
     p.add_argument("--web-port", type=int, default=5000, help="手機網頁的埠號，預設 5000")
+    p.add_argument("--cloud", default=os.environ.get("HM_CLOUD_URL"),
+                   help="雲端伺服器網址（Cloud Run），例如 https://heart-xxxx.a.run.app；也可設環境變數 HM_CLOUD_URL")
+    p.add_argument("--cloud-token", default=os.environ.get("HM_CLOUD_TOKEN", ""),
+                   help="上傳用密碼，要和雲端的 UPLOAD_TOKEN 一樣；也可設環境變數 HM_CLOUD_TOKEN")
     p.add_argument("--analyze", choices=[k for k, _ in ANALYSES],
                    help="不開視窗，直接分析 CSV（給檔名，或加 --demo）")
     p.add_argument("--files", nargs="*", default=[], help="--analyze 用的 CSV 檔")

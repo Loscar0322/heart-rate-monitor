@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>心率監測</title>
+<style>
+ body{margin:0;font-family:system-ui,sans-serif;background:#111;color:#eee}
+ header{display:flex;align-items:center;gap:16px;padding:12px 16px;flex-wrap:wrap}
+ #bpm{font-size:64px;font-weight:700;min-width:190px}
+ #bpm small{font-size:22px;font-weight:400;color:#aaa}
+ #lamp{width:22px;height:22px;border-radius:50%;background:#666}
+ #status{font-size:15px;line-height:1.4}
+ #detail{font-size:13px;color:#aaa;width:100%}
+ .card{margin:8px 12px;background:#1c1c1c;border-radius:10px;padding:8px}
+ .card h3{margin:2px 6px 6px;font-size:14px;color:#bbb;font-weight:500}
+ canvas{width:100%;height:160px;display:block}
+ #band{font-size:15px;padding:2px 6px 6px} #band b{color:#4cd964}
+ #ai_btn{background:#4ea3ff;color:#fff;border:0;border-radius:8px;padding:8px 14px;font-size:15px}
+ #ai_btn:disabled{background:#555}
+ #ai_q{width:calc(100% - 20px);margin:6px 0;padding:6px;border-radius:6px;border:1px solid #444;background:#222;color:#eee}
+ #ai_out{white-space:pre-wrap;font-size:14px;line-height:1.55;padding:6px 4px;color:#ddd}
+ #ai_meta{font-size:12px;color:#888}
+</style></head><body>
+<header><div id="bpm">-- <small>BPM</small></div><div id="lamp"></div>
+<div id="status">連線中...</div><div id="detail"></div></header>
+<div class="card"><h3>原始信號（ADC）</h3><canvas id="c_raw"></canvas></div>
+<div class="card"><h3>濾波後波形與心跳</h3><canvas id="c_filt"></canvas></div>
+<div class="card"><h3>每拍心率（最近 60 秒）</h3><canvas id="c_trend"></canvas></div>
+<div class="card"><h3>濾波器截止頻率（Arduino 搖桿：X 軸調高通、Y 軸調低通）</h3><div id="band">--</div></div>
+<div class="card"><h3>Gemini AI 分析</h3>
+<input id="ai_q" placeholder="（可留空）想問 AI 的問題，例如：為什麼波峰法和 FFT 不一樣？">
+<button id="ai_btn" onclick="askAI()">請 Gemini 分析目前數據</button>
+<div id="ai_meta"></div><div id="ai_out"></div></div>
+<script>
+function plot(id, xs, ys, opt){
+  const c=document.getElementById(id), d=window.devicePixelRatio||1;
+  c.width=c.clientWidth*d; c.height=c.clientHeight*d;
+  const g=c.getContext('2d'); g.scale(d,d);
+  const W=c.clientWidth, H=c.clientHeight, P=34;
+  g.clearRect(0,0,W,H);
+  const v=ys.filter(a=>a!==null);
+  if(!v.length) return;
+  let lo=opt.ylo!==undefined?opt.ylo:Math.min(...v), hi=opt.yhi!==undefined?opt.yhi:Math.max(...v);
+  if(hi-lo<1e-6){hi+=1;lo-=1;} if(opt.ylo===undefined){const pad=(hi-lo)*0.1; lo-=pad; hi+=pad;}
+  const X=x=>P+(x-opt.xlo)/(opt.xhi-opt.xlo)*(W-P-6), Y=y=>6+(hi-y)/(hi-lo)*(H-24);
+  g.strokeStyle='#333'; g.fillStyle='#888'; g.font='11px sans-serif'; g.lineWidth=1;
+  for(let i=0;i<=3;i++){const yy=lo+(hi-lo)*i/3; g.beginPath(); g.moveTo(P,Y(yy)); g.lineTo(W-6,Y(yy)); g.stroke();
+    g.fillText(yy.toFixed(Math.abs(hi-lo)<10?1:0),2,Y(yy)+4);}
+  g.strokeStyle=opt.color; g.lineWidth=1.6; g.beginPath(); let pen=false;
+  xs.forEach((x,i)=>{const y=ys[i]; if(y===null){pen=false;return;}
+    if(pen) g.lineTo(X(x),Y(y)); else {g.moveTo(X(x),Y(y)); pen=true;}
+    if(opt.dots){g.stroke(); g.fillStyle=opt.color; g.fillRect(X(x)-2,Y(y)-2,4,4); g.beginPath(); g.moveTo(X(x),Y(y));}});
+  g.stroke();
+  if(opt.mx){g.fillStyle='#ff4d4d'; opt.mx.forEach((x,i)=>{g.beginPath();
+    g.moveTo(X(x)-5,Y(opt.my[i])-9); g.lineTo(X(x)+5,Y(opt.my[i])-9); g.lineTo(X(x),Y(opt.my[i])-1); g.fill();});}
+}
+async function askAI(){
+  const b=document.getElementById('ai_btn'), out=document.getElementById('ai_out'), meta=document.getElementById('ai_meta');
+  b.disabled=true; meta.textContent='Gemini 分析中...'; 
+  try{
+    const r=await fetch('api/ai',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({question:document.getElementById('ai_q').value})});
+    const j=await r.json();
+    if(j.error){meta.textContent='AI 無法分析：'+j.error; }
+    else{out.textContent=j.text; meta.textContent=new Date().toLocaleTimeString()+' ／ 模型 '+j.model+(j.cached?'（剛剛的結果）':'');}
+  }catch(err){meta.textContent='連線失敗：'+err;}
+  b.disabled=false;
+}
+const es=new EventSource('stream');
+es.onmessage=e=>{
+  const d=JSON.parse(e.data), st=document.getElementById('status');
+  if(d.hp!==undefined) document.getElementById('band').innerHTML=
+    '高通 <b>'+d.hp.toFixed(2)+' Hz</b>（'+Math.round(d.hp*60)+' BPM）／ 低通 <b>'+d.lp.toFixed(2)+' Hz</b>（'+Math.round(d.lp*60)+' BPM）'+
+    (d.joy?' ／ 搖桿已連線':' ／ 未偵測到搖桿（電腦上可用滑桿或方向鍵）');
+  if(d.error){st.textContent='錯誤：'+d.error; st.style.color='#ff6b6b'; return;}
+  if(d.age!==undefined && d.age>5){st.textContent='量測電腦已離線（最後資料 '+Math.round(d.age)+' 秒前）'; st.style.color='#ffb020';
+    document.getElementById('lamp').style.background='#666'; return;}
+  if(d.t) plot('c_raw', d.t, d.raw, {xlo:-5,xhi:0,color:'#4ea3ff'});
+  if(!d.ready){st.textContent='收集資料中... '+d.elapsed+' s'; st.style.color='#eee'; return;}
+  plot('c_filt', d.t, d.filt, {xlo:-5,xhi:0,color:'#4cd964',mx:d.peaks_t,my:d.peaks_z});
+  plot('c_trend', d.trend_t, d.trend_bpm, {xlo:-60,xhi:0,ylo:40,yhi:160,color:'#ff6b6b',dots:true});
+  document.getElementById('bpm').innerHTML=(d.bpm??'--')+' <small>BPM</small>';
+  document.getElementById('bpm').style.color=d.ok?'#fff':'#ff6b6b';
+  document.getElementById('lamp').style.background=d.ok?'#4cd964':'#ff3b30';
+  st.innerHTML=d.ok?'信號良好':d.warns.slice(0,3).join('<br>'); st.style.color=d.ok?'#4cd964':'#ff6b6b';
+  document.getElementById('detail').textContent='波峰法 '+(d.bpm_peak??'--')+' ／ FFT '+(d.bpm_fft??'--')+' BPM ／ fs '+d.fs+' Hz';
+};
+es.onerror=()=>{document.getElementById('status').textContent='連線中斷，重新連線中...';};
+</script></body></html>
