@@ -482,9 +482,11 @@ def signal_quality(raw, z, t_peaks, bpm_peak, fft, fs=None):
 
 
 
-def draw_zplane(a, h, fs, freqs):
+def draw_zplane(a, h, fs, freqs, art=None, band=None):
     """延伸 (5)：畫 FIR 的零點（極點都在 z = 0）。陷波器 h = [1, -2cos w0, 1] 的零點
-    e^{±j w0} 落在單位圓上、角度 w0 = 2π f0 / fs，正好對應要抑制的頻率 f0。"""
+    e^{±j w0} 落在單位圓上、角度 w0 = 2π f0 / fs，正好對應要抑制的頻率 f0。
+    art 給定時另外畫帶通 FIR 的零點（藍點）與高通／低通截止角度（綠線），
+    搖桿改截止頻率時由 update_zplane() 重算：通帶那一段圓弧上沒有零點，截止頻率移動，空隙就跟著移動。"""
     zeros = np.roots(h) if len(h) > 1 else np.array([])
     a.add_patch(plt.Circle((0, 0), 1, fill=False, color="0.5"))
     a.axhline(0, color="0.8", lw=0.8)
@@ -503,10 +505,51 @@ def draw_zplane(a, h, fs, freqs):
         a.text(0, -0.35, f"no notch: lamp alias {lamp_alias(fs):.0f} Hz\ntoo close to HR band",
                fontsize=7, ha="center")
     ztxt = f"|z| = {np.abs(zeros).mean():.3f}" if len(zeros) else "none"
-    a.text(0.98, 0.03, f"o zeros {ztxt}\nx poles at 0 (x{len(h) - 1})",
-           transform=a.transAxes, fontsize=7, ha="right", va="bottom")
+    zinfo = a.text(0.98, 0.03, f"o zeros {ztxt}\nx poles at 0 (x{len(h) - 1})",
+                   transform=a.transAxes, fontsize=7, ha="right", va="bottom")
     a.set(title="(5) Notch FIR zeros on z-plane", xlabel="Re z", ylabel="Im z",
           xlim=(-1.7, 2.9), ylim=(-1.25, 1.25), aspect="equal")
+    if art is None:
+        return
+    a.set_title("(5) FIR zeros: band-pass (blue) + notch (red)")
+    # 通帶在 0.67–3.33 Hz，只佔圓上 2–12°（100 Hz 時），所以右下角放大 z = 1 附近的上半圓
+    zinfo.set(x=0.02, y=0.02, ha="left",
+              text=f"o notch\n. band-pass ({len(design_bandpass(fs, band=band or BAND)) - 1})")
+    ins = a.inset_axes([0.64, 0.03, 0.35, 0.55])
+    th = np.linspace(-0.2, np.pi, 400)
+    ins.plot(np.cos(th), np.sin(th), color="0.5", lw=1)
+    ins.set(xticks=[], yticks=[])
+    ins.set_title("zoom: upper half near z = 1", fontsize=6, pad=2)
+    art["zi_ax"] = ins
+    for k, ax_ in (("z", a), ("zi", ins)):
+        art[f"{k}_bp"], = ax_.plot([], [], ".", color="tab:blue", ms=3 if k == "z" else 4)
+        art[f"{k}_hp"], = ax_.plot([], [], "--", color="green", lw=1.2)
+        art[f"{k}_lp"], = ax_.plot([], [], "--", color="green", lw=1.2)
+        art[f"{k}_arc"], = ax_.plot([], [], "-", color="green", lw=3, alpha=0.5)
+    art["zi_txt"] = ins.text(0.03, 0.04, "", transform=ins.transAxes, fontsize=6, color="green",
+                             bbox=dict(fc="white", ec="none", alpha=0.7, pad=1))
+    update_zplane(art, fs, band or BAND)
+
+
+def update_zplane(art, fs, band):
+    """重算帶通 FIR 的零點與截止角度 ω = 2π f / fs（搖桿改 HP / LP 時呼叫）。"""
+    if "z_bp" not in art:
+        return
+    zb = np.roots(design_bandpass(fs, band=band))
+    band = clamp_band(band, fs)
+    w = [2 * np.pi * f / fs for f in band]
+    arc = np.linspace(-w[1], -w[0], 30), np.linspace(w[0], w[1], 30)
+    for k in ("z", "zi"):
+        art[f"{k}_bp"].set_data(zb.real, zb.imag)
+        for name, wi in (("hp", w[0]), ("lp", w[1])):
+            art[f"{k}_{name}"].set_data([0, 1.25 * np.cos(wi), np.nan, 0, 1.25 * np.cos(wi)],
+                                        [0, 1.25 * np.sin(wi), np.nan, 0, -1.25 * np.sin(wi)])
+        th = np.concatenate([arc[0], [np.nan], arc[1]])
+        art[f"{k}_arc"].set_data(np.cos(th), np.sin(th))
+    wmax = min(np.pi, w[1] * 1.5 + 0.05)          # 放大範圍跟著低通截止角度調整
+    art["zi_ax"].set(xlim=(np.cos(wmax) - 0.03, 1.04), ylim=(-0.03, np.sin(min(wmax, np.pi / 2)) + 0.03))
+    art["zi_txt"].set_text(f"pass band (no zeros)\nHP {band[0]:.2f} Hz = {np.degrees(w[0]):.1f}°\n"
+                           f"LP {band[1]:.2f} Hz = {np.degrees(w[1]):.1f}°")
 
 
 # ============================================================================
@@ -529,6 +572,7 @@ def set_cutoff_marks(art, h, fs, band):
         art[f"{k}_lp"].set_xdata([band[1], band[1]])
     art["resp"].axes.set_title(f"(4) FIR |H|, {len(h)} taps: HP {band[0]:.2f} / LP {band[1]:.2f} Hz")
     art["filt"].axes.set_title(filt_title(band, fs))
+    update_zplane(art, fs, band)
 
 
 def build_figure(h, fs, fig, band=None):
@@ -574,7 +618,7 @@ def build_figure(h, fs, fig, band=None):
     ax["trend"].set(title="(6) Heart rate, updated at every beat",
                     xlabel="time relative to now [s]", ylabel="BPM",
                     xlim=(-TREND_SEC, 0), ylim=(BPM_MIN, BPM_MAX))
-    draw_zplane(ax["zplane"], design_notch(fs=fs), fs, nf)
+    draw_zplane(ax["zplane"], design_notch(fs=fs), fs, nf, art, band)
     for a in ax.values():
         a.grid(True, alpha=0.4)
     return ax, art
